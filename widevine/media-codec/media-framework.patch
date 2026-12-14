@@ -1,0 +1,277 @@
+--- a/drm/libmediadrm/CryptoHal.cpp
++++ b/drm/libmediadrm/CryptoHal.cpp
+@@ -22,6 +22,14 @@
+ #include <android/hidl/manager/1.0/IServiceManager.h>
+ 
+ #include <binder/IMemory.h>
++#include <binder/IPCThreadState.h>
++#include <dlfcn.h>
++#include <sys/mman.h>
++#include <algorithm>
++#include <array>
++#include <map>
++#include <mutex>
++#include "CombinedBinder.h"
+ #include <cutils/native_handle.h>
+ #include <media/CryptoHal.h>
+ #include <media/hardware/CryptoAPI.h>
+@@ -52,6 +60,110 @@
+ 
+ namespace android {
+ 
++namespace combined_codec {
++namespace {
++constexpr uint8_t kWidevine[] = {0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce,
++                                0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed};
++
++struct SessionBinding {
++    uid_t uid;
++    std::array<uint8_t, 16> id;
++    bool bound;
++};
++
++std::mutex bindingsMutex;
++std::map<const BnCrypto*, SessionBinding> bindings;
++
++void forget(const BnCrypto *owner) {
++    std::lock_guard<std::mutex> lock(bindingsMutex);
++    bindings.erase(owner);
++}
++
++void registerOwner(const BnCrypto *owner, const uint8_t uuid[16], const void *data, size_t size) {
++    const auto uid = IPCThreadState::self()->getCallingUid();
++    if (std::memcmp(uuid, kWidevine, sizeof(kWidevine)) || uid < 10000) return;
++    SessionBinding binding{uid, {}, false};
++    if (data && size == binding.id.size()) {
++        std::memcpy(binding.id.data(), data, size);
++        binding.bound = true;
++    }
++    std::lock_guard<std::mutex> lock(bindingsMutex);
++    bindings[owner] = binding;
++}
++
++void setSession(const BnCrypto *owner, const Vector<uint8_t> &id) {
++    std::lock_guard<std::mutex> lock(bindingsMutex);
++    const auto found = bindings.find(owner);
++    if (found == bindings.end()) return;
++    auto &binding = found->second;
++    if (binding.uid != IPCThreadState::self()->getCallingUid()) return;
++    binding.bound = id.size() == binding.id.size();
++    if (binding.bound) std::memcpy(binding.id.data(), id.array(), id.size());
++}
++
++// Keep the mapped heap alive and validate the actual slice before native code uses it.
++struct CheckedMemory {
++    sp<IMemoryHeap> heap;
++    uint8_t *data = nullptr;
++    size_t size = 0;
++
++    bool map(const sp<IMemory> &memory) {
++        ssize_t offset = 0;
++        size_t length = 0;
++        if (memory == nullptr) return false;
++        heap = memory->getMemory(&offset, &length);
++        if (heap == nullptr || offset < 0 || length == 0) return false;
++        auto *base = static_cast<uint8_t *>(heap->getBase());
++        const size_t heapSize = heap->getSize();
++        const size_t start = static_cast<size_t>(offset);
++        if (!base || base == MAP_FAILED || start > heapSize || length > heapSize - start) return false;
++        data = base + start;
++        size = length;
++        return true;
++    }
++};
++
++using BridgeCommand = int (*)(const uint8_t *, uint32_t, const uint8_t *, size_t,
++                             uint8_t *, size_t, size_t *);
++}  // namespace
++
++status_t handleTransaction(const BnCrypto *owner, uint32_t op,
++        const sp<IMemory> &input, size_t size, const sp<IMemory> &output, size_t *written) {
++    if (!written || size > kMaxPacket)
++        return BAD_VALUE;
++    if (op != Query && op != Configure && op != Decode && op != Drain &&
++            op != Reset && op != Clear && op != Stop) return BAD_VALUE;
++    SessionBinding binding{};
++    {
++        std::lock_guard<std::mutex> lock(bindingsMutex);
++        const auto found = bindings.find(owner);
++        if (found == bindings.end() || !found->second.bound ||
++                found->second.uid != IPCThreadState::self()->getCallingUid())
++            return ERROR_UNSUPPORTED;
++        binding = found->second;
++    }
++
++    auto* library = dlopen("/vendor/lib/mediadrm/libdrmwidevinebridge.so", RTLD_NOW | RTLD_NOLOAD);
++    if (!library) return ERROR_UNSUPPORTED;
++    const auto command = reinterpret_cast<BridgeCommand>(dlsym(library, "b8000_combined_codec"));
++    status_t result = ERROR_UNSUPPORTED;
++    if (command) {
++        CheckedMemory source, destination;
++        if ((size && (!source.map(input) || size > source.size)) ||
++                (output != nullptr && !destination.map(output))) {
++            result = BAD_VALUE;
++        } else {
++            result = command(binding.id.data(), op, source.data, size, destination.data,
++                             std::min(destination.size, kMaxFrame), written);
++        }
++    }
++    dlclose(library);
++    return result;
++}
++}  // namespace combined_codec
++
++
++
+ static status_t toStatusT(Status status) {
+     switch (status) {
+     case Status::OK:
+@@ -110,6 +222,7 @@
+ }
+ 
+ CryptoHal::~CryptoHal() {
++    combined_codec::forget(this);
+ }
+ 
+ Vector<sp<ICryptoFactory>> CryptoHal::makeCryptoFactories() {
+@@ -183,6 +296,7 @@
+         size_t size) {
+     Mutex::Autolock autoLock(mLock);
+ 
++    combined_codec::forget(this);
+     for (size_t i = 0; i < mFactories.size(); i++) {
+         if (mFactories[i]->isCryptoSchemeSupported(uuid)) {
+             mPlugin = makeCryptoPlugin(mFactories[i], uuid, data, size);
+@@ -193,6 +307,7 @@
+         mInitCheck = ERROR_UNSUPPORTED;
+     } else {
+         mInitCheck = OK;
++        combined_codec::registerOwner(this, uuid, data, size);
+     }
+ 
+     return mInitCheck;
+@@ -205,6 +320,7 @@
+         return mInitCheck;
+     }
+ 
++    combined_codec::forget(this);
+     mPlugin.clear();
+     return OK;
+ }
+@@ -404,7 +520,9 @@
+         return mInitCheck;
+     }
+ 
+-    return toStatusT(mPlugin->setMediaDrmSession(toHidlVec(sessionId)));
++    const auto status = toStatusT(mPlugin->setMediaDrmSession(toHidlVec(sessionId)));
++    if (status == OK) combined_codec::setSession(this, sessionId);
++    return status;
+ }
+ 
+ }  // namespace android
+--- a/drm/libmediadrm/ICrypto.cpp
++++ b/drm/libmediadrm/ICrypto.cpp
+@@ -17,6 +17,7 @@
+ //#define LOG_NDEBUG 0
+ #define LOG_TAG "ICrypto"
+ #include <binder/Parcel.h>
++#include "CombinedBinder.h"
+ #include <binder/IMemory.h>
+ #include <cutils/log.h>
+ #include <media/ICrypto.h>
+@@ -469,6 +470,21 @@
+             return OK;
+         }
+ 
++        case combined_codec::kTransaction: {
++            CHECK_INTERFACE(ICrypto, data, reply);
++            const uint32_t operation = data.readInt32();
++            const int32_t size = data.readInt32();
++            const auto input = interface_cast<IMemory>(data.readStrongBinder());
++            const auto output = interface_cast<IMemory>(data.readStrongBinder());
++            size_t written = 0;
++            const status_t result = size >= 0
++                ? combined_codec::handleTransaction(this, operation, input, size, output, &written)
++                : BAD_VALUE;
++            reply->writeInt32(result);
++            reply->writeInt32(written);
++            return OK;
++        }
++
+         case UNSET_HEAP:
+         {
+             CHECK_INTERFACE(ICrypto, data, reply);
+--- a/media/libstagefright/MediaCodec.cpp
++++ b/media/libstagefright/MediaCodec.cpp
+@@ -58,6 +58,8 @@
+ #include <utils/Log.h>
+ #include <utils/Singleton.h>
+ 
++#include "CombinedDecoder.h"
++
+ namespace android {
+ 
+ // key for media statistics
+@@ -549,6 +551,9 @@
+ 
+ //static
+ sp<CodecBase> MediaCodec::GetCodecBase(const AString &name, bool nameIsType) {
++    if (!nameIsType && name == combined_codec::kName) {
++        return new combined_codec::Decoder;
++    }
+     // at this time only ACodec specifies a mime type.
+     if (nameIsType || name.startsWithIgnoreCase("omx.")) {
+         return new ACodec;
+@@ -578,7 +583,8 @@
+     }
+ 
+     bool secureCodec = false;
+-    if (nameIsType && !strncasecmp(name.c_str(), "video/", 6)) {
++    if ((!nameIsType && name == combined_codec::kName)
++            || (nameIsType && !strncasecmp(name.c_str(), "video/", 6))) {
+         mIsVideo = true;
+     } else {
+         AString tmp = name;
+@@ -700,6 +706,33 @@
+         const sp<ICrypto> &crypto,
+         const sp<IDescrambler> &descrambler,
+         uint32_t flags) {
++    sp<AMessage> codecFormat = format;
++    AString mime;
++    size_t ignored = 0;
++    const bool combined = mState == INITIALIZED && crypto != nullptr && surface != nullptr
++            && !(flags & CONFIGURE_FLAG_ENCODE) && !(mFlags & kFlagIsSecure)
++            && format->findString("mime", &mime) && mime.equalsIgnoreCase("video/avc")
++            && combined_codec::exchange(crypto, combined_codec::Query,
++                    nullptr, 0, nullptr, &ignored) == OK;
++    if (combined && mComponentName != combined_codec::kName) {
++        const AString originalName = mInitName;
++        const bool wasType = mInitNameIsType;
++        const bool wasEncoder = mInitIsEncoder;
++        mInitName.setTo(combined_codec::kName);
++        mInitNameIsType = false;
++        mInitIsEncoder = false;
++        const status_t result = reset();
++        mInitName = originalName;
++        mInitNameIsType = wasType;
++        mInitIsEncoder = wasEncoder;
++        if (result != OK) return result;
++        ALOGI("Selected combined Widevine AVC decoder");
++    }
++    if (mComponentName == combined_codec::kName) {
++        if (!combined) return ERROR_UNSUPPORTED;
++        codecFormat = format->dup();
++        codecFormat->setPointer("combined-crypto", crypto.get());
++    }
+     sp<AMessage> msg = new AMessage(kWhatConfigure, this);
+ 
+     if (mAnalyticsItem != NULL) {
+@@ -742,7 +775,7 @@
+         }
+     }
+ 
+-    msg->setMessage("format", format);
++    msg->setMessage("format", codecFormat);
+     msg->setInt32("flags", flags);
+     msg->setObject("surface", surface);
+ 

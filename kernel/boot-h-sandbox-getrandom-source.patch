@@ -1,0 +1,153 @@
+--- a/kernel/drivers/char/random.c
++++ b/kernel/drivers/char/random.c
+@@ -255,6 +255,7 @@
+ #include <linux/fips.h>
+ #include <linux/ptrace.h>
+ #include <linux/kmemcheck.h>
++#include <linux/syscalls.h>
+ 
+ #ifdef CONFIG_GENERIC_HARDIRQS
+ # include <linux/irq.h>
+@@ -396,6 +397,7 @@
+  * Static global variables
+  */
+ static DECLARE_WAIT_QUEUE_HEAD(random_read_wait);
++static DECLARE_WAIT_QUEUE_HEAD(urandom_init_wait);
+ static DECLARE_WAIT_QUEUE_HEAD(random_write_wait);
+ static struct fasync_struct *fasync;
+ 
+@@ -609,8 +611,11 @@
+ 
+ 	if (!r->initialized && nbits > 0) {
+ 		r->entropy_total += nbits;
+-		if (r->entropy_total > 128)
++		if (r->entropy_total > 128) {
+ 			r->initialized = 1;
++			if (r == &nonblocking_pool)
++				wake_up_all(&urandom_init_wait);
++		}
+ 	}
+ 
+ 	trace_credit_entropy_bits(r->name, nbits, entropy_count,
+@@ -991,13 +996,14 @@
+ {
+ 	ssize_t ret = 0, i;
+ 	__u8 tmp[EXTRACT_SIZE];
++	bool large_request = nbytes > 256;
+ 
+ 	trace_extract_entropy_user(r->name, nbytes, r->entropy_count, _RET_IP_);
+ 	xfer_secondary_pool(r, nbytes);
+ 	nbytes = account(r, nbytes, 0, 0);
+ 
+ 	while (nbytes) {
+-		if (need_resched()) {
++		if (large_request && need_resched()) {
+ 			if (signal_pending(current)) {
+ 				if (ret == 0)
+ 					ret = -ERESTARTSYS;
+@@ -1130,7 +1136,7 @@
+ #endif
+ 
+ static ssize_t
+-random_read(struct file *file, char __user *buf, size_t nbytes, loff_t *ppos)
++_random_read(bool nonblock, char __user *buf, size_t nbytes)
+ {
+ 	ssize_t n, retval = 0, count = 0;
+ 
+@@ -1150,7 +1156,7 @@
+ 			  n*8, (nbytes-n)*8);
+ 
+ 		if (n == 0) {
+-			if (file->f_flags & O_NONBLOCK) {
++			if (nonblock) {
+ 				retval = -EAGAIN;
+ 				break;
+ 			}
+@@ -1186,6 +1192,12 @@
+ }
+ 
+ static ssize_t
++random_read(struct file *file, char __user *buf, size_t nbytes, loff_t *ppos)
++{
++	return _random_read(file->f_flags & O_NONBLOCK, buf, nbytes);
++}
++
++static ssize_t
+ urandom_read(struct file *file, char __user *buf, size_t nbytes, loff_t *ppos)
+ {
+ 	return extract_entropy_user(&nonblocking_pool, buf, nbytes);
+@@ -1311,6 +1323,31 @@
+ 	.llseek = noop_llseek,
+ };
+ 
++SYSCALL_DEFINE3(getrandom, char __user *, buf, size_t, count,
++		unsigned int, flags)
++{
++	int error;
++
++	if (flags & ~(GRND_NONBLOCK | GRND_RANDOM))
++		return -EINVAL;
++	if (!count)
++		return 0;
++
++	count = min_t(size_t, count, INT_MAX);
++	if (flags & GRND_RANDOM)
++		return _random_read(flags & GRND_NONBLOCK, buf, count);
++
++	if (unlikely(!nonblocking_pool.initialized)) {
++		if (flags & GRND_NONBLOCK)
++			return -EAGAIN;
++		error = wait_event_interruptible(urandom_init_wait,
++						 nonblocking_pool.initialized);
++		if (error)
++			return error;
++	}
++	return extract_entropy_user(&nonblocking_pool, buf, count);
++}
++
+ /***************************************************************
+  * Random UUID interface
+  *
+--- a/kernel/include/linux/random.h
++++ b/kernel/include/linux/random.h
+@@ -44,6 +44,10 @@
+ 	__u32 s1, s2, s3;
+ };
+ 
++/* Flags for getrandom(2). */
++#define GRND_NONBLOCK	0x0001
++#define GRND_RANDOM	0x0002
++
+ /* Exported functions */
+ 
+ #ifdef __KERNEL__
+--- a/kernel/include/linux/syscalls.h
++++ b/kernel/include/linux/syscalls.h
+@@ -858,6 +858,7 @@
+ 				      unsigned long riovcnt,
+ 				      unsigned long flags);
+ 
++asmlinkage long sys_getrandom(char __user *buf, size_t count, unsigned int flags);
+ asmlinkage long sys_seccomp(unsigned int op, unsigned int flags,
+ 			    const char __user *uargs);
+ #endif
+--- a/kernel/arch/arm/include/asm/unistd.h
++++ b/kernel/arch/arm/include/asm/unistd.h
+@@ -405,6 +405,7 @@
+ #define __NR_process_vm_readv		(__NR_SYSCALL_BASE+376)
+ #define __NR_process_vm_writev		(__NR_SYSCALL_BASE+377)
+ #define __NR_seccomp			(__NR_SYSCALL_BASE+383)
++#define __NR_getrandom			(__NR_SYSCALL_BASE+384)
+ 
+ /*
+  * The following SWIs are ARM private.
+--- a/kernel/arch/arm/kernel/calls.S
++++ b/kernel/arch/arm/kernel/calls.S
+@@ -393,6 +393,7 @@
+ 		CALL(sys_ni_syscall)
+ 		CALL(sys_ni_syscall)
+ 		CALL(sys_seccomp)
++		CALL(sys_getrandom)
+ #ifndef syscalls_counted
+ .equ syscalls_padding, ((NR_syscalls + 3) & ~3) - NR_syscalls
+ #define syscalls_counted

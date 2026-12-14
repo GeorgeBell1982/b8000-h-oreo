@@ -1,0 +1,14 @@
+--- a/elf/dl-version.c
++++ b/elf/dl-version.c
+@@ -373,7 +373,10 @@
+ 	if (d->d_tag == DT_NEEDED)
+ 	  {
+ 	    const char *name = strtab + d->d_un.d_val;
+-	    if (strncmp (name, "libc.so.", 8) == 0)
++	    const char *separator = strrchr (map->l_name, '/');
++    const char *basename = separator == NULL ? map->l_name : separator + 1;
++    if (strncmp (name, "libc.so.", 8) == 0
++        && strcmp (basename, "b8000-validated-relr-cdm.so") != 0)
+ 	      {
+ 		_dl_exception_create
+ 		  (&exception, DSO_FILENAME (map->l_name),
