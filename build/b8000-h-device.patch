@@ -1,0 +1,199 @@
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index 7fba2f7..3efbba4 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -35,8 +35,8 @@ BOARD_MKBOOTIMG_ARGS += --ramdisk_offset $(BOARD_RAMDISK_OFFSET)
+ BOARD_MKBOOTIMG_ARGS += --tags_offset $(BOARD_KERNEL_TAGS_OFFSET)
+ 
+ # ---------------- 分区（实测，见 PORTING-PLAN §2.2）----------------
+-BOARD_SYSTEMIMAGE_PARTITION_SIZE := 1073741824     # 1 GiB (mmcblk0p5)
+-BOARD_CACHEIMAGE_PARTITION_SIZE := 132120576       # 126 MiB (mmcblk0p6)
++BOARD_SYSTEMIMAGE_PARTITION_SIZE := 1073741824     # 1 GiB (B8000-H mmcblk0p6)
++BOARD_CACHEIMAGE_PARTITION_SIZE := 132120576       # 126 MiB (B8000-H mmcblk0p7)
+ BOARD_USERDATAIMAGE_PARTITION_SIZE := 4294967296   # 仅用于构建 userdata.img
+ BOARD_BOOTIMAGE_PARTITION_SIZE := 6291456
+ BOARD_RECOVERYIMAGE_PARTITION_SIZE := 6291456
+diff --git a/aosp_b8000.mk b/aosp_b8000.mk
+index 783b7db..5e3e08b 100644
+--- a/aosp_b8000.mk
++++ b/aosp_b8000.mk
+@@ -19,7 +19,7 @@ $(call inherit-product, device/lenovo/b8000/device.mk)
+ PRODUCT_NAME := aosp_b8000
+ PRODUCT_DEVICE := b8000
+ PRODUCT_BRAND := Lenovo
+-PRODUCT_MODEL := Lenovo B8000-F
++PRODUCT_MODEL := Lenovo B8000-H
+ PRODUCT_MANUFACTURER := LENOVO
+ PRODUCT_CHARACTERISTICS := tablet
+ 
+diff --git a/device.mk b/device.mk
+index e34b994..0c989a2 100644
+--- a/device.mk
++++ b/device.mk
+@@ -1,5 +1,5 @@
+ #
+-# Lenovo Yoga Tablet 10 (B8000-F) — 设备配置
++# Lenovo Yoga Tablet 10 (B8000-H) — 设备配置
+ #
+ 
+ DEVICE_PATH := device/lenovo/b8000
+@@ -224,25 +224,9 @@ PRODUCT_PACKAGES += \
+     android.hardware.vibrator@1.0-impl
+ 
+ 
+-# ---------------- Camera ----------------
+-# Kernel: MTK camera/ISP/imgsensor drivers are built in and create
+-# /dev/kd_camera_hw*, /dev/camera-*, /dev/CAM_CAL_DRV, /dev/FM50AF.
+-#
+-# 8.1 provider 2.4 + HAL1 proxy：camera.default.so 把 HAL1 调用转发给
+-# camera44_host 里的原厂 4.4.2 HAL（4.4 依赖闭包放在 /data/cam44）。
+-# libMtkOmxVenc/libstagefright_memutil 是 4.4 的 720p 硬编码器 blob。
+-# 详见 b8000-work/CAMERA-PORT.md。
+-PRODUCT_PACKAGES += \
+-    android.hardware.camera.provider@2.4-service \
+-    android.hardware.camera.provider@2.4-impl \
+-    camera.device@1.0-impl \
+-    camera.device@3.2-impl \
+-    camera.device@3.3-impl
+-
++# Keep the MTK media encoder inputs. Camera needs a separate H-specific HAL
++# and the legacy dependency set used by the camera bridge.
+ PRODUCT_COPY_FILES += \
+-    $(DEVICE_PATH)/rootdir/b8000-camera.rc:system/etc/init/b8000-camera.rc \
+-    $(DEVICE_PATH)/prebuilt/camera/camera.default.so:system/vendor/lib/hw/camera.default.so \
+-    $(DEVICE_PATH)/prebuilt/camera/camera44_host:system/vendor/bin/camera44_host \
+     $(DEVICE_PATH)/prebuilt/omx44/libMtkOmxVenc.so:system/lib/libMtkOmxVenc.so \
+     $(DEVICE_PATH)/prebuilt/omx44/libstagefright_memutil.so:system/lib/libstagefright_memutil.so
+ 
+@@ -338,19 +322,14 @@ PRODUCT_COPY_FILES += \
+     $(DEVICE_PATH)/rootdir/b8000-zram.rc:system/etc/init/b8000-zram.rc \
+     $(DEVICE_PATH)/rootdir/b8000-zram.sh:system/vendor/bin/b8000-zram.sh
+ 
+-# ---------------- 调试辅助（卡死取证 / root 命令通道）----------------
++# ---------------- Kernel logging ----------------
+ # b8000_kmsglog：把 /dev/kmsg 实时写到 /cache/kmsg.log（4 MiB 轮转）。
+ #   这台机器的内核没有 pstore / ram-console，AEE ipanic 又因为 expdb 与
+ #   /system 重叠而被有意关掉，卡死重启后 printk 环形缓冲一起没了。
+ #   有了它，下一次卡死能看到卡住前最后一段内核输出。
+-# b8000_rootcmd：以 root 轮询执行 /data/local/tmp/rootcmd.sh，输出写
+-#   /data/local/tmp/rootcmd.out。因为 `adb root` 会重启 adbd、把 USB
+-#   枚举打断需要重新插线，用这个通道更方便。
+ PRODUCT_COPY_FILES += \
+     $(DEVICE_PATH)/rootdir/b8000-kmsglog.sh:system/etc/b8000-kmsglog.sh \
+-    $(DEVICE_PATH)/rootdir/b8000-kmsglog.rc:system/etc/init/b8000-kmsglog.rc \
+-    $(DEVICE_PATH)/rootdir/b8000-rootcmd.sh:system/etc/b8000-rootcmd.sh \
+-    $(DEVICE_PATH)/rootdir/b8000-rootcmd.rc:system/etc/init/b8000-rootcmd.rc
++    $(DEVICE_PATH)/rootdir/b8000-kmsglog.rc:system/etc/init/b8000-kmsglog.rc
+ 
+ # ---------------- adb / USB ----------------
+ # adb 走 ramdisk 的 /init.usb.rc（AOSP 原样），MTP/PTP 两档由 b8000-usb.rc 补。
+diff --git a/rootdir/b8000-kmsglog.sh b/rootdir/b8000-kmsglog.sh
+index ee298fc..9035bd9 100644
+--- a/rootdir/b8000-kmsglog.sh
++++ b/rootdir/b8000-kmsglog.sh
+@@ -5,7 +5,7 @@
+ # reset, there is no pstore / ram-console, /proc/last_kmsg does not exist, and
+ # the AEE ipanic hook is deliberately disabled (expdb overlaps /system).
+ #
+-# So stream /dev/kmsg into /cache (mmcblk0p6), which survives a reboot, rotating
++# So stream /dev/kmsg into /cache, which survives a reboot, rotating
+ # at 4 MiB so a long uptime cannot fill the partition.  After a freeze, read
+ # /cache/kmsg.log.1 (the run that died) and /cache/kmsg.log (the new boot).
+ LOG=/cache/kmsg.log
+diff --git a/rootdir/fstab.mt6589 b/rootdir/fstab.mt6589
+index be8ad2f..ed3595c 100644
+--- a/rootdir/fstab.mt6589
++++ b/rootdir/fstab.mt6589
+@@ -1,15 +1,13 @@
+-# Android fstab file — Lenovo B8000-F (MT6589)
++# Android fstab file — Lenovo B8000-H (MT8389 / MT6589 family)
+ #
+-# 分区实测见 PORTING-PLAN.md §2.2：
+-#   p5 = system 1 GiB @0x4700000
+-#   p6 = cache  126 MiB @0x44700000
+-#   p7 = data   剩余空间 @0x4c500000
+-#   boot/recovery 是裸偏移（0x2780000 / 0x2d8000），不在 MBR 里，所以这里没有
++# Verified on stock B8000-H with /proc/emmc and sysfs (512-byte sectors):
++#   p5 = FAC, p6 = system @0x10980000, p7 = cache @0x50980000,
++#   p8 = data @0x58780000. Boot and recovery use the eMMC user area.
+ #
+ #<src>                  <mnt_point>  <type>  <mnt_flags and options>                        <fs_mgr_flags>
+-/dev/block/mmcblk0p5    /system      ext4    ro,barrier=1                                   wait
+-/dev/block/mmcblk0p6    /cache       ext4    nosuid,nodev,noatime,barrier=1                 wait
+-/dev/block/mmcblk0p7    /data        ext4    nosuid,nodev,noatime,barrier=1                 wait,check
++/dev/block/mmcblk0p6    /system      ext4    ro,barrier=1                                   wait
++/dev/block/mmcblk0p7    /cache       ext4    nosuid,nodev,noatime,barrier=1                 wait
++/dev/block/mmcblk0p8    /data        ext4    nosuid,nodev,noatime,barrier=1                 wait,check
+ 
+ # 外置 microSD（MTK msdc.1，出现为 mmcblk1）。
+ # 源是 sysfs 路径，vold 用 fnmatch 匹配 uevent 的 DEVPATH：
+diff --git a/rootdir/init.mt6589.rc b/rootdir/init.mt6589.rc
+index 6406e8e..8a032d2 100644
+--- a/rootdir/init.mt6589.rc
++++ b/rootdir/init.mt6589.rc
+@@ -1,4 +1,4 @@
+-# MT6589 / B8000-F 设备相关 init 规则
++# MT6589 / B8000-H 设备相关 init 规则
+ #
+ # 8.1 的 init.rc 会在第 9 行 import /init.${ro.hardware}.rc，
+ # 而 device.mk 里设了 ro.hardware=mt6589，所以这个文件在 init.rc 主体之前被解析，
+@@ -11,7 +11,7 @@
+ 
+ on early-init
+     write /proc/sys/kernel/panic 0
+-    mount ext4 /dev/block/mmcblk0p6 /cache
++    mount ext4 /dev/block/mmcblk0p7 /cache
+     # 摄像头/无线等节点由 ueventd 建
+ 
+ on init
+@@ -26,9 +26,9 @@ on fs
+     # 直接手工挂载，/data 先当普通 ext4
+     # /system 正常由 init 在 ParseConfig 之前提前挂好（见 init.cpp early mount）；
+     # 这里再挂一次作为兜底（重复挂载无害）
+-    mount ext4 /dev/block/mmcblk0p5 /system ro
+-    mount ext4 /dev/block/mmcblk0p6 /cache
+-    mount ext4 /dev/block/mmcblk0p7 /data
++    mount ext4 /dev/block/mmcblk0p6 /system ro
++    mount ext4 /dev/block/mmcblk0p7 /cache
++    mount ext4 /dev/block/mmcblk0p8 /data
+     chmod 0660 /dev/ttyGS0
+     chown root system /dev/ttyGS0
+     setprop ro.crypto.state unencrypted
+diff --git a/rootdir/init.rc b/rootdir/init.rc
+index 53111bd..0a6b530 100644
+--- a/rootdir/init.rc
++++ b/rootdir/init.rc
+@@ -12,12 +12,12 @@ on early-init
+     mkdir /dev/socket 0770 root root
+ 
+ on init
++    wait /dev/block/mmcblk0p7
+     wait /dev/block/mmcblk0p6
+-    wait /dev/block/mmcblk0p5
+ 
+ on late-init
+-    mount ext4 /dev/block/mmcblk0p5 /system ro
+-    mount ext4 /dev/block/mmcblk0p6 /cache
++    mount ext4 /dev/block/mmcblk0p6 /system ro
++    mount ext4 /dev/block/mmcblk0p7 /cache
+     write /cache/min-1-late-init.txt "reached late-init"
+     exec /system/bin/sh -c "cat /proc/cmdline > /cache/min-cmdline.txt 2>&1"
+     exec /system/bin/sh -c "ls -l /dev/block > /cache/min-devblock.txt 2>&1"
+diff --git a/rootdir/manifest.xml b/rootdir/manifest.xml
+index 77c2ce7..e058b28 100644
+--- a/rootdir/manifest.xml
++++ b/rootdir/manifest.xml
+@@ -57,13 +57,4 @@
+             <instance>default</instance>
+         </interface>
+     </hal>
+-    <hal format="hidl">
+-        <name>android.hardware.camera.provider</name>
+-        <transport>hwbinder</transport>
+-        <version>2.4</version>
+-        <interface>
+-            <name>ICameraProvider</name>
+-            <instance>legacy/0</instance>
+-        </interface>
+-    </hal>
+ </manifest>

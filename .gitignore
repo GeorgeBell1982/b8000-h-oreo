@@ -1,0 +1,15 @@
+/out/
+/private/
+/inputs/
+*.img
+*.bin
+*.apk
+*.deb
+*.so
+*.o
+*.log
+*.pem
+*.key
+*.jks
+*.keystore
+__pycache__/

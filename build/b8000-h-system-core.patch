@@ -1,0 +1,30 @@
+diff --git a/init/init.cpp b/init/init.cpp
+index e2d3f3582..485d40993 100644
+--- a/init/init.cpp
++++ b/init/init.cpp
+@@ -1169,20 +1169,22 @@ int main(int argc, char** argv) {
+             mkdir("/system", 0755);
+             // ueventd 还没跑，/dev 里没有块设备节点；mmcblk0pN 的 major=179 minor=N
+             mkdir("/dev/block", 0755);
++            constexpr char system_sysfs[] = "/sys/class/block/mmcblk0p6";
++            constexpr char system_device[] = "/dev/block/mmcblk0p6";
+             // 先等内核把 eMMC 分区探测出来（sysfs 里出现节点），再 mknod + mount
+             int wait_iters = 0;
+             for (; wait_iters < 400; wait_iters++) {   // 最多 20 秒
+-                if (access("/sys/class/block/mmcblk0p5", F_OK) == 0) break;
++                if (access(system_sysfs, F_OK) == 0) break;
+                 usleep(50000);
+             }
+-            mknod("/dev/block/mmcblk0p5", S_IFBLK | 0600, makedev(179, 5));
++            mknod(system_device, S_IFBLK | 0600, makedev(179, 6));
+             // 第一阶段的 eMMC 探测是异步的：有时块设备还没就绪，mount 会返回
+             // EINVAL/ENODEV。这里重试（最多 ~5 秒），否则 /system 挂不上，
+             // 后面所有 /system/bin/* 全部 stat 失败（adb/图形都会跟着挂）。
+             int mrc = -1, merrno = 0;
+             for (int mi = 0; mi < 400; mi++) {   // 最多 20 秒
+                 errno = 0;
+-                mrc = mount("/dev/block/mmcblk0p5", "/system", "ext4", MS_RDONLY, nullptr);
++                mrc = mount(system_device, "/system", "ext4", MS_RDONLY, nullptr);
+                 merrno = errno;
+                 if (mrc == 0 || access("/system/etc/init", F_OK) == 0) {
+                     mrc = 0;

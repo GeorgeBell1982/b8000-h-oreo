@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.b8000.widevineprobe">
+  <uses-sdk android:minSdkVersion="27" android:targetSdkVersion="27"/>
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <application android:label="B8000 Widevine Probe"><activity android:name=".TestSurface" android:screenOrientation="landscape"/></application>
+  <instrumentation android:name=".AndroidSessionProbe" android:targetPackage="org.b8000.widevineprobe"/>
+</manifest>

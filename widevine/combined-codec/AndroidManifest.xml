@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.b8000.combinedcodec">
+  <uses-sdk android:minSdkVersion="27" android:targetSdkVersion="27"/>
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <application android:label="B8000 Combined Codec">
+    <activity android:name=".PlaybackSurface" android:screenOrientation="landscape"/>
+  </application>
+  <instrumentation android:name=".CombinedCodecProbe" android:targetPackage="org.b8000.combinedcodec"/>
+</manifest>

@@ -1,0 +1,23 @@
+diff --git a/audio/audio_policy.conf b/audio/audio_policy.conf
+index e806ae8..1722b8a 100644
+--- a/audio/audio_policy.conf
++++ b/audio/audio_policy.conf
+@@ -1,4 +1,4 @@
+-# B8000-F legacy audio policy (USE_XML_AUDIO_POLICY_CONF is not set in this
++# B8000-H legacy audio policy (USE_XML_AUDIO_POLICY_CONF is not set in this
+ # build, so AudioPolicyManager reads /system/etc/audio_policy.conf).
+ #
+ # Primary output: speaker + wired headset/headphone, 44.1 kHz stereo S16_LE
+@@ -8,9 +8,10 @@
+ # a headset is plugged in (see hal_alsa.c).
+ 
+ global_configuration {
+-  attached_output_devices AUDIO_DEVICE_OUT_SPEAKER|AUDIO_DEVICE_OUT_WIRED_HEADSET|AUDIO_DEVICE_OUT_WIRED_HEADPHONE
++  # Only the built-in devices are always present. Wired devices are hot-plugged.
++  attached_output_devices AUDIO_DEVICE_OUT_SPEAKER
+   default_output_device AUDIO_DEVICE_OUT_SPEAKER
+-  attached_input_devices AUDIO_DEVICE_IN_BUILTIN_MIC|AUDIO_DEVICE_IN_WIRED_HEADSET
++  attached_input_devices AUDIO_DEVICE_IN_BUILTIN_MIC
+ }
+ 
+ audio_hw_modules {
