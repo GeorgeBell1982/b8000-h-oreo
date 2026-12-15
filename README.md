@@ -11,8 +11,8 @@ The B8000-H and B8000-F have different partition layouts. On the tested H unit, 
 | Android 8.1.0 | Boot and reboot, touch, display sleep and wake, Wi-Fi reconnect, USB charging and three-minute local 720p H.264 playback passed. A corrected audio policy enabled the built-in speakers. |
 | Google Widevine sample | Angel One passed in isolated Chromium and through Android MediaCodec using the combined decoder. |
 | Disney+ streaming | The official app streamed Encanto at 360p with Save data. A controlled 4.5 Mbps test held 480p after startup and quality changes. 720p dropped to about 7 fps in the measured test. Full-movie and unshaped 480p stability remain unverified. |
-| Offline downloads | Google’s public sample worked offline with a temporary bridge extension. Disney+ rejected its offline license request with `illegal-browser-download`. Encanto has not played offline. |
-| Native Android Widevine | A Harmony client provisioned with suitable writable storage, then aborted Android’s DRM service on the first sample license request. Acer and older Lenovo clients returned `-2000`. The shipping test setup uses the Linux CDM bridge for streaming. |
+| Offline downloads | **Not supported, and no longer pursued.** Google’s public sample worked offline with a temporary bridge extension, but Disney+ rejected the offline license request with `illegal-browser-download`. Disney+ issues download licenses only to Widevine-certified Android devices, and the B8000-H never had certification. Use a Play Protect–certified phone or tablet for downloads. |
+| Native Android Widevine | Earlier experiments loaded Widevine clients from other devices. None produced a working license path. This line of work is closed. The project won't add another device's Widevine client, keybox or certificate. |
 | Other hardware | Cellular is outside scope. Camera, Bluetooth, sensors, unplugged deep suspend and complete GPU acceleration remain unverified. |
 
 The test build is userdebug, uses test keys and permissive SELinux, and reports a December 2017 Android patch level. It is an experimental port.
