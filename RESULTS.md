@@ -18,3 +18,7 @@ The final boot image was verified by readback before and after reboot. On the ta
 - In the signed-in Android app, Encanto advanced during the 97-second 360p observation with about 24 fps and zero AudioFlinger underruns. The shaped 480p test held 480p for the final 99 seconds of a 121-second run. Quality switching caused pauses up to 601 ms. These are frame and audio-pipeline measurements.
 - The temporary offline bridge decoded 48 protected public-sample frames after restarting the DRM worker with Wi-Fi off. The Disney+ offline service returned HTTP 400 `illegal-browser-download` for this client. No offline commercial title was verified.
 - The standalone Acer and Harmony native probes received signed HTTPS responses with encrypted-key and certificate fields. A writable store let Harmony provision and open a session, including through Android MediaDrm. Acer kept returning `-2000`. Harmony aborted Android’s DRM service when the public sample requested streaming or offline keys. Temporary candidates were removed and the streaming baseline passed again.
+
+## Status of offline downloads
+
+Closed on 15 December 2026. Disney+ offline licenses require a Widevine-certified Android device. Making this tablet pass as one would mean using another device's DRM identity, which this project won't do. The test device keeps Disney+ streaming. Downloads belong on a certified device.
